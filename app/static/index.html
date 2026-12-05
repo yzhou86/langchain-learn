@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>仿真实验 Agent · LangChain + Langfuse Demo</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%235eead4'/%3E%3Ctext x='32' y='45' font-size='40' text-anchor='middle' font-family='Arial' font-weight='bold' fill='%2306131b'%3ES%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">S</div>
+      <div>
+        <div class="brand-name">SimLab Agent</div>
+        <div class="brand-sub">LangChain · Langfuse</div>
+      </div>
+    </div>
+    <nav class="nav">
+      <a href="/" data-page="demo" class="active"><span class="nav-icon">01</span>实验台 Demo</a>
+      <a href="/observability" data-page="observability"><span class="nav-icon">02</span>可观测性</a>
+      <a href="/evals" data-page="evals"><span class="nav-icon">03</span>Agent 验证</a>
+      <a href="/tools" data-page="tools"><span class="nav-icon">04</span>工具与数据</a>
+      <a href="/docs" data-page="docs"><span class="nav-icon">05</span>架构说明</a>
+    </nav>
+    <div class="sidebar-foot">
+      <div class="status-line"><span class="dot ok"></span><span id="model-pill">模型加载中</span></div>
+      <div class="status-line"><span class="dot" id="lf-dot"></span><span id="lf-pill">Langfuse 检测中</span></div>
+      <div class="hint-card">无需任何 API Key 即可运行：内置规则模型会生成标准 tool_calls，完整演示 Agent 推理与工具链路。</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <div class="eyebrow">SIMULATION LAB / DEMO CONSOLE</div>
+        <h1 id="page-title">实验台 Demo</h1>
+      </div>
+      <div class="topbar-actions">
+        <span class="badge" id="run-badge">READY</span>
+        <a class="ghost-btn" href="/docs">查看文档</a>
+      </div>
+    </header>
+
+    <!-- Demo -->
+    <section class="page" id="page-demo">
+      <div class="hero">
+        <div>
+          <h2>用自然语言驱动仿真实验</h2>
+          <p>Agent 会自动规划工具调用：列实验、查配置、跑仿真、做对比、解释指标。每一步推理与工具 I/O 都会写入 Langfuse 追踪。</p>
+        </div>
+        <div class="hero-stats">
+          <div><strong>5</strong><span>内置工具</span></div>
+          <div><strong>3</strong><span>仿真场景</span></div>
+          <div><strong>OTel</strong><span>追踪协议</span></div>
+        </div>
+      </div>
+      <div class="demo-grid">
+        <div class="card chat-card">
+          <div class="card-head">
+            <div><span class="card-title">对话实验台</span><span class="card-sub">Agent → Tools → Agent</span></div>
+            <button class="text-btn" id="clear-chat">清空</button>
+          </div>
+          <div class="quick-prompts" id="quick-prompts"></div>
+          <div class="messages" id="message-list">
+            <div class="welcome">
+              <div class="welcome-icon">S</div>
+              <div>
+                <strong>仿真实验助手已就绪</strong>
+                <p>试试下面的示例问题，或直接输入实验 ID（exp-001 / exp-002 / exp-003）。</p>
+              </div>
+            </div>
+          </div>
+          <div class="composer">
+            <textarea id="prompt-input" rows="2" placeholder="例如：先运行港口和无人机实验，再按吞吐量对比"></textarea>
+            <button class="primary-btn" id="send-btn">发送</button>
+          </div>
+        </div>
+        <aside class="card side-card">
+          <div class="card-head"><div><span class="card-title">本次运行</span><span class="card-sub">Trace 摘要</span></div></div>
+          <div class="summary-placeholder" id="summary-placeholder">发送一条消息后，这里会展示工具调用次数、LLM 次数、Token 与耗时。</div>
+          <div class="run-summary" id="run-summary" hidden>
+            <div class="summary-row"><span>Trace ID</span><code id="summary-trace"></code></div>
+            <div class="summary-row"><span>状态</span><strong id="summary-status"></strong></div>
+            <div class="summary-numbers">
+              <div><strong id="summary-tools">0</strong><span>工具调用</span></div>
+              <div><strong id="summary-llm">0</strong><span>LLM 调用</span></div>
+              <div><strong id="summary-tokens">0</strong><span>总 Token</span></div>
+              <div><strong id="summary-ms">0</strong><span>耗时 ms</span></div>
+            </div>
+            <a class="primary-btn wide" id="trace-link" href="/observability">在可观测性页查看完整链路</a>
+            <a class="ghost-btn wide" id="langfuse-link" href="#" target="_blank" rel="noreferrer" hidden>在 Langfuse 中打开</a>
+          </div>
+          <div class="divider"></div>
+          <div class="mini-note">
+            <strong>追踪层级</strong>
+            <pre>agent.invoke
+ ├─ chain.model → generation
+ ├─ chain.tools → tool.*
+ └─ chain.model → generation</pre>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- Observability -->
+    <section class="page" id="page-observability" hidden>
+      <div class="notice" id="lf-notice"></div>
+      <div class="metrics-grid" id="metrics-grid"></div>
+      <div class="card chart-card">
+        <div class="card-head"><div><span class="card-title">工具调用分布</span><span class="card-sub">按调用次数统计</span></div></div>
+        <div id="tool-chart" class="bar-chart"></div>
+      </div>
+      <div class="obs-grid">
+        <div class="card">
+          <div class="card-head">
+            <div><span class="card-title">Traces</span><span class="card-sub">每次 Agent 调用一条记录</span></div>
+            <div class="toolbar">
+              <input id="trace-search" type="search" placeholder="搜索 Trace ID" />
+              <button class="text-btn" id="refresh-btn">刷新</button>
+              <label class="checkbox"><input type="checkbox" id="auto-refresh" checked /> 自动刷新</label>
+            </div>
+          </div>
+          <div class="table-wrap"><table class="trace-table">
+            <thead><tr><th>时间</th><th>用户输入</th><th>状态</th><th>工具 / LLM</th><th>耗时</th><th>反馈</th></tr></thead>
+            <tbody id="trace-list"></tbody>
+          </table></div>
+        </div>
+        <div class="card detail-card">
+          <div class="card-head"><div><span class="card-title">调用链详情</span><span class="card-sub" id="detail-sub">选择左侧一条 Trace</span></div></div>
+          <div id="trace-detail" class="trace-detail"><div class="empty-state">点击 Trace 查看 Agent 推理、工具调用、Token 与耗时。</div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tools -->
+    <section class="page" id="page-tools" hidden>
+      <div class="section-head"><h2>内置工具集</h2><p>这些工具通过 <code>@tool</code> 注册，由 <code>create_agent</code> 自动绑定到模型。</p></div>
+      <div class="grid-2" id="tools-grid"></div>
+      <div class="section-head"><h2>仿真实验数据</h2><p>实验配置与基线指标写死在 <code>app/tools/lab_data.py</code>，仿真结果由确定性扰动推导。</p></div>
+      <div class="grid-3" id="experiments-grid"></div>
+      <div class="section-head"><h2>一键试跑</h2></div>
+      <div class="prompt-list" id="sample-prompts"></div>
+    </section>
+
+    <!-- Agent Eval -->
+    <section class="page" id="page-evals" hidden>
+      <div class="notice" id="eval-config">基于 agentevals 的工具轨迹验证；加载中…</div>
+      <div class="eval-hero">
+        <div><h2>Agent 验证报告</h2><p>用预设的参考轨迹评测每次工具调用的名称、参数与顺序，同时检查回答关键词和耗时。</p></div>
+        <button class="primary-btn" id="run-evals">运行全部评测</button>
+      </div>
+      <div class="metrics-grid" id="eval-metrics"></div>
+      <div class="card">
+        <div class="card-head"><div><span class="card-title">评测用例</span><span class="card-sub" id="eval-last-run">尚未运行</span></div>
+          <button class="text-btn" id="refresh-evals">刷新结果</button></div>
+        <div class="table-wrap"><table class="trace-table">
+          <thead><tr><th>用例</th><th>类别</th><th>用户输入</th><th>状态</th><th>分数</th><th>轨迹 / 回答 / 延迟</th><th>耗时</th></tr></thead>
+          <tbody id="eval-list"></tbody>
+        </table></div>
+      </div>
+      <div class="card eval-detail-card">
+        <div class="card-head"><div><span class="card-title">评测详情</span><span class="card-sub">点击上方用例查看预期与实际轨迹</span></div></div>
+        <div id="eval-detail" class="trace-detail"><div class="empty-state">运行评测后点击用例，查看轨迹匹配结果与缺失关键词。</div></div>
+      </div>
+    </section>
+
+    <!-- Docs -->
+    <section class="page" id="page-docs" hidden>
+      <div class="section-head"><h2>架构与数据流</h2><p>一份可运行的 LangChain Agent + Langfuse 可观测性参考实现。</p></div>
+      <div class="flow">
+        <div class="flow-box"><strong>Web UI</strong><span>FastAPI + 原生 HTML/JS</span></div>
+        <div class="flow-arrow">→</div>
+        <div class="flow-box"><strong>create_agent</strong><span>LangGraph ReAct 循环</span></div>
+        <div class="flow-arrow">→</div>
+        <div class="flow-box"><strong>Tools</strong><span>5 个仿真实验工具</span></div>
+        <div class="flow-arrow">→</div>
+        <div class="flow-box accent"><strong>CallbackHandler</strong><span>Langfuse span + SQLite</span></div>
+      </div>
+      <div class="grid-2 docs-grid">
+        <div class="card pad"><h3>运行方式</h3>
+          <pre><code>python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+uvicorn app.main:app --reload</code></pre>
+          <p>打开 <a href="/">http://localhost:8000</a>。默认使用内置规则模型，无需 Key。</p>
+        </div>
+        <div class="card pad"><h3>接入真实模型与 Langfuse</h3>
+          <pre><code>OPENAI_API_KEY=sk-...
+OPENAI_MODEL=gpt-4o-mini
+LANGFUSE_PUBLIC_KEY=pk-lf-...
+LANGFUSE_SECRET_KEY=sk-lf-...
+LANGFUSE_HOST=https://cloud.langfuse.com</code></pre>
+          <p>配置后自动切换到 ChatOpenAI，并把 span 上报到 Langfuse；未配置时使用本地追踪镜像。</p>
+        </div>
+        <div class="card pad"><h3>核心类</h3>
+          <ul>
+            <li><code>RuleBasedSimulationModel</code>：离线 BaseChatModel，输出标准 tool_calls。</li>
+            <li><code>LangfuseTraceCallback</code>：把 chain/llm/tool 事件映射为 Langfuse observation。</li>
+            <li><code>TraceStore</code>：SQLite 镜像、metrics 与评测结果聚合。</li>
+            <li><code>ObservabilityService</code>：统一封装 SDK、trace URL 与 score。</li>
+            <li><code>EvalCase</code> / <code>AgentEvaluator</code>：基于 agentevals 的工具轨迹验证。</li>
+          </ul>
+        </div>
+        <div class="card pad"><h3>指标口径</h3>
+          <ul>
+            <li>trace：一次 <code>agent.invoke</code>，含总耗时、状态、用户输入/输出。</li>
+            <li>generation：模型调用，含 model、input/output tokens。</li>
+            <li>tool：工具调用，含参数、返回值、耗时、错误级别。</li>
+            <li>score：用户反馈 1~5，同时写入本地与 Langfuse。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
