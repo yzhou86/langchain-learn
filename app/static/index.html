@@ -192,6 +192,94 @@
         <div class="flow-box"><strong>Tools</strong><span>5 个仿真工具 + 1 个工作流工具</span></div>
         <div class="flow-arrow">→</div>
         <div class="flow-box accent"><strong>CallbackHandler</strong><span>Langfuse span + SQLite</span></div>
+        <div class="flow-arrow">→</div>
+        <div class="flow-box"><strong>Trace / Metrics</strong><span>页面查询与展示</span></div>
+      </div>
+      <p class="arch-note">另一条支路：<code>AgentEvaluator</code> 复用同一个 Agent 与回调链，生成评测 Trace，并把结果写入 <code>eval_results</code> 表，由 <code>/evals</code> 页面读取。</p>
+
+      <div class="doc-section card">
+        <h3>分层架构</h3>
+        <div class="arch-grid">
+          <div class="arch-card"><span class="tag">L1 · 表现层</span><strong>静态页面 + REST API</strong>
+            <p><code>/</code>、<code>/observability</code>、<code>/evals</code>、<code>/tools</code>、<code>/docs</code> 共用一份 HTML，按 pathname 切换页面；数据通过 <code>/api/*</code> 获取，无前端框架依赖。</p></div>
+          <div class="arch-card"><span class="tag">L2 · Agent 编排层</span><strong>create_agent / LangGraph</strong>
+            <p><code>create_agent(model, tools, system_prompt)</code> 编译出一个 LangGraph 状态图。循环为 <code>model → tools → model</code>；模型输出标准 <code>AIMessage.tool_calls</code>，ToolNode 执行工具并把 <code>ToolMessage</code> 回灌到状态。</p></div>
+          <div class="arch-card"><span class="tag">L3 · 工具层</span><strong>BaseTool / StructuredTool</strong>
+            <p>5 个仿真工具由 <code>@tool</code> 从函数签名与 docstring 生成 Pydantic schema；第 6 个 <code>run_workflow_analysis</code> 在工具内部再启动一个 LangGraph 状态机。</p></div>
+          <div class="arch-card"><span class="tag">L4 · 工作流层</span><strong>SimulationAnalysisWorkflow</strong>
+            <p><code>StateGraph(AnalysisState)</code> 编排 4 个节点与 1 条条件边；<code>callbacks</code> 由 LangChain 注入工具后透传给 <code>graph.invoke()</code>，因此节点级 span 可被观测系统捕获。</p></div>
+          <div class="arch-card"><span class="tag">L5 · 可观测层</span><strong>Callback → Span → Store</strong>
+            <p><code>LangfuseTraceCallback</code> 把 chain/generation/tool 事件转换为 observation；<code>TraceStore</code> 写本地 SQLite 镜像，<code>Langfuse</code> 客户端在配置密钥后同步上报远端。</p></div>
+          <div class="arch-card"><span class="tag">L6 · 验证层</span><strong>AgentEvals 轨迹评测</strong>
+            <p>用参考工具轨迹与实际 <code>tool_calls</code> 做 strict 匹配，叠加回答关键词与延迟预算；结果落库并由 <code>/evals</code> 展示预期/实际差异。</p></div>
+        </div>
+      </div>
+
+      <div class="doc-section card">
+        <h3>一次工作流调用的完整时序</h3>
+        <ol class="sequence">
+          <li>浏览器 <code>POST /api/agent/invoke</code> → FastAPI 创建 <code>trace_id</code> 与单例回调 <code>LangfuseTraceCallback</code>。</li>
+          <li><code>agent.invoke(config={"callbacks": [callback]})</code> 触发 LangGraph：根 chain span <code>simulation-lab-agent</code>。</li>
+          <li>规则模型 / ChatOpenAI 输出 <code>tool_calls=[run_workflow_analysis(exp-003, risk)]</code>；<code>on_chat_model_start/end</code> 生成 <code>generation</code> span 与 token 用量。</li>
+          <li>ToolNode 调用工具。<code>StructuredTool</code> 识别函数签名中的 <code>callbacks: Callbacks</code>，注入当前工具的 child callback manager。</li>
+          <li>工具把该 manager 传给 <code>SimulationAnalysisWorkflow.run()</code> → <code>graph.invoke(state, config={"callbacks": callbacks})</code>。</li>
+          <li>StateGraph 依次执行 <code>validate_input → collect_metrics → evaluate_risk → build_report</code>，每个节点经 <code>on_chain_start/end</code> 成为 <code>chain</code> span，父节点是工具 span。</li>
+          <li>工具返回结构化 report；Agent 再调用一次模型生成中文回答，trace 根 span 在 <code>on_chain_end</code> 时 finalize（耗时、LLM/工具次数、Token）。</li>
+          <li>页面从 <code>/api/traces/{trace_id}</code> 读取 observation 列表，按 <code>parent_obs_id</code> 缩进渲染时间线；配置 Langfuse 密钥时同一 trace_id 可在远端打开。</li>
+        </ol>
+      </div>
+
+      <div class="doc-section card">
+        <h3>Span 层级与事件映射</h3>
+        <pre class="span-tree">simulation-lab-agent                         (agent / trace 根)
+├─ model                                      (chain)
+│  └─ rule-based-simulator                    (generation, usage_details)
+├─ tools                                      (chain)
+│  └─ run_workflow_analysis                   (tool, input=args, output=report)
+│     └─ simulation-analysis-workflow         (chain, run_name)
+│        ├─ validate_input                    (chain, 条件边分流)
+│        ├─ collect_metrics                   (chain)
+│        ├─ evaluate_risk                     (chain)
+│        └─ build_report                      (chain)
+└─ model                                      (chain)
+   └─ rule-based-simulator                    (generation, 最终回答)</pre>
+        <table class="doc-table">
+          <thead><tr><th>LangChain 回调</th><th>Observation 类型</th><th>记录字段</th></tr></thead>
+          <tbody>
+            <tr><td><code>on_chain_start/end</code></td><td><code>agent</code>（根）/ <code>chain</code></td><td>name、input、output、duration、parent_obs_id</td></tr>
+            <tr><td><code>on_chat_model_start</code> / <code>on_llm_start</code></td><td><code>generation</code></td><td>model、messages、model_parameters（去重按 run_id）</td></tr>
+            <tr><td><code>on_llm_end</code></td><td>更新 generation</td><td>AI message、tool_calls、usage_details.input/output/total</td></tr>
+            <tr><td><code>on_tool_start/end/error</code></td><td><code>tool</code></td><td>参数、返回值、耗时、level=ERROR</td></tr>
+            <tr><td>LangGraph 节点事件</td><td><code>chain</code></td><td>节点名、节点输入/输出状态切片，继承工具 span 作为父节点</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="doc-section card">
+        <h3>工具内部状态机（SimulationAnalysisWorkflow）</h3>
+        <p><code>AnalysisState</code> 是节点间流转的 <code>TypedDict</code>：<code>experiment_id</code>、<code>focus</code>、<code>metrics</code>、<code>flags</code>、<code>risk_level</code>、<code>steps</code>、<code>report</code>、<code>errors</code>。节点只返回需要更新的字段，由 LangGraph 合并到下一节点状态。</p>
+        <div class="arch-grid">
+          <div class="arch-card"><span class="tag">Node 01</span><strong>validate_input</strong>
+            <p>规范化实验 ID（<code>strip().lower()</code>）与 focus（<code>risk</code> / <code>efficiency</code>）；非法输入写入 <code>errors</code>，条件边直接跳到 <code>build_report</code> 错误分支。</p></div>
+          <div class="arch-card"><span class="tag">Node 02</span><strong>collect_metrics</strong>
+            <p>读取 <code>lab_data.py</code> 静态基线，调用 <code>_metrics_for()</code> 以 SHA256 确定性扰动计算成功率、P95、吞吐与能耗。</p></div>
+          <div class="arch-card"><span class="tag">Node 03</span><strong>evaluate_risk</strong>
+            <p><code>risk</code> 关注成功率下限 0.95、P95 上限 350ms、能耗上限 45kWh；<code>efficiency</code> 关注吞吐比下限 0.95、能耗比上限 1.0。阈值可由构造参数覆盖。</p></div>
+          <div class="arch-card"><span class="tag">Node 04</span><strong>build_report</strong>
+            <p>把状态收敛成工具返回值：<code>risk_level</code>、<code>flags</code>、<code>metrics</code>、<code>conclusion</code>，并附带 <code>steps</code> 便于核对分支。</p></div>
+        </div>
+        <p class="arch-note">工程细节：图在首次 <code>run()</code> 时编译并缓存；<code>trace_context</code> 在 Langfuse 5.x 中使用 <code>parent_span_id</code> 建立远端父子关系；未配置密钥时本地 SQLite 镜像保留相同字段。</p>
+      </div>
+
+      <div class="doc-section card">
+        <h3>评测链路</h3>
+        <p><code>AgentEvaluator.run_all()</code> 逐条构造 <code>EvalCase</code>：prompt、参考工具轨迹（外层=推理步，内层=并行 tool_calls）与回答关键词。实际轨迹从 Agent 消息中的 <code>AIMessage.tool_calls</code> 提取并转换为 agentevals 可消费的 assistant 消息列表。</p>
+        <pre class="span-tree">trajectory_score = agentevals.strict_match(outputs, reference_outputs)
+answer_score     = all(keyword in answer for keyword in expected_keywords)
+latency_score    = latency_ms &lt;= budget
+score            = 0.6*traj + 0.3*answer + 0.1*latency
+status           = pass iff traj AND answer</pre>
+        <p>评测调用同样写入 Trace（输入带 <code>[eval]</code> 前缀），结果写入 <code>eval_results</code>；页面只展示每个 <code>case_id</code> 的最新一条。</p>
       </div>
       <div class="grid-2 docs-grid">
         <div class="card pad"><h3>运行方式</h3>
@@ -200,7 +288,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
 uvicorn app.main:app --reload</code></pre>
-          <p>打开 <a href="/">http://localhost:8000</a>。默认使用内置规则模型，无需 Key。</p>
+          <p>打开 <a href="/">http://localhost:8000</a>。默认使用内置规则模型，无需 Key。Swagger API 文档见 <a href="/api/docs">/api/docs</a>。</p>
         </div>
         <div class="card pad"><h3>接入真实模型与 Langfuse</h3>
           <pre><code>OPENAI_API_KEY=sk-...
@@ -213,6 +301,8 @@ LANGFUSE_HOST=https://cloud.langfuse.com</code></pre>
         <div class="card pad"><h3>核心类</h3>
           <ul>
             <li><code>RuleBasedSimulationModel</code>：离线 BaseChatModel，输出标准 tool_calls。</li>
+            <li><code>SimulationAnalysisWorkflow</code>：工具内部 StateGraph，含条件边与阈值判定；<code>AnalysisState</code> 是节点间状态。</li>
+            <li><code>run_workflow_analysis</code>：接收回调注入并驱动工作流的第 6 个工具。</li>
             <li><code>LangfuseTraceCallback</code>：把 chain/llm/tool 事件映射为 Langfuse observation。</li>
             <li><code>TraceStore</code>：SQLite 镜像、metrics 与评测结果聚合。</li>
             <li><code>ObservabilityService</code>：统一封装 SDK、trace URL 与 score。</li>
@@ -224,6 +314,8 @@ LANGFUSE_HOST=https://cloud.langfuse.com</code></pre>
             <li>trace：一次 <code>agent.invoke</code>，含总耗时、状态、用户输入/输出。</li>
             <li>generation：模型调用，含 model、input/output tokens。</li>
             <li>tool：工具调用，含参数、返回值、耗时、错误级别。</li>
+            <li>工作流节点：作为 tool 的子 chain span，记录节点输入/输出状态切片。</li>
+            <li>eval：轨迹匹配、回答关键词、延迟预算三项加权得分。</li>
             <li>score：用户反馈 1~5，同时写入本地与 Langfuse。</li>
           </ul>
         </div>

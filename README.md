@@ -17,7 +17,7 @@ cp .env.example .env               # 可不改任何配置
 uvicorn app.main:app --reload
 ```
 
-打开 <http://localhost:8000>。API 文档在 <http://localhost:8000/docs>。
+打开 <http://localhost:8000>。架构说明页在 <http://localhost:8000/docs>，Swagger API 文档在 <http://localhost:8000/api/docs>。
 
 接入真实模型 / 远端 Langfuse 时，编辑 `.env`：
 
@@ -39,7 +39,7 @@ LANGFUSE_HOST=https://cloud.langfuse.com
 | `/observability` | 可观测性 | 指标卡片、工具调用分布、Trace 列表、完整调用链时间线（含工具内部工作流节点）、反馈打分、Langfuse 跳转 |
 | `/evals` | Agent 验证 | 一键运行 AgentEvals 用例，查看通过率、轨迹对比、关键词与延迟结果 |
 | `/tools` | 工具与数据 | 6 个工具的定义/参数、3 个实验的写死数据、工作流节点图与一键试跑示例 |
-| `/docs` | 架构说明 | 数据流、运行方式、核心类速览 |
+| `/docs` | 架构说明 | 分层架构、工作流调用时序、Span 映射、状态机、评测链路与核心类说明 |
 
 示例输入与预期工具链：
 

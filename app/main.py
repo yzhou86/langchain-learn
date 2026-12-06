@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.openapi.docs import get_swagger_ui_html
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from pydantic import BaseModel, Field
 
@@ -35,7 +36,13 @@ async def lifespan(app: FastAPI):
     observability.shutdown()
 
 
-app = FastAPI(title="仿真实验 Agent Demo", version="0.1.0", lifespan=lifespan)
+app = FastAPI(
+    title="仿真实验 Agent Demo",
+    version="0.1.0",
+    lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -88,6 +95,11 @@ def docs_page():
 @app.get("/evals", include_in_schema=False)
 def evals_page():
     return _page()
+
+
+@app.get("/api/docs", include_in_schema=False)
+def api_docs():
+    return get_swagger_ui_html(openapi_url=app.openapi_url, title="SimLab Agent API Docs")
 
 
 @app.get("/api/health")
