@@ -74,4 +74,12 @@ EVAL_CASES: list[EvalCase] = [
         expected_trajectory=[[{"name": "explain_metric", "args": {"metric": "p95_latency_ms"}}]],
         expected_keywords=("P95 尾延迟", "95%"),
     ),
+    EvalCase(
+        case_id="EV-06",
+        category="工具内工作流",
+        prompt="用 LangGraph 工作流分析 exp-003 的风险",
+        description="验证工作流意图调用 run_workflow_analysis，并由工具内部状态机返回风险报告。",
+        expected_trajectory=[[{"name": "run_workflow_analysis", "args": {"experiment_id": "exp-003"}}]],
+        expected_keywords=("exp-003", "风险等级", "工作流"),
+    ),
 ]

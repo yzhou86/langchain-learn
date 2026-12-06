@@ -51,10 +51,14 @@
           <p>Agent 会自动规划工具调用：列实验、查配置、跑仿真、做对比、解释指标。每一步推理与工具 I/O 都会写入 Langfuse 追踪。</p>
         </div>
         <div class="hero-stats">
-          <div><strong>5</strong><span>内置工具</span></div>
+          <div><strong>6</strong><span>内置工具</span></div>
           <div><strong>3</strong><span>仿真场景</span></div>
-          <div><strong>OTel</strong><span>追踪协议</span></div>
+          <div><strong>Trace</strong><span>全链路追踪</span></div>
         </div>
+      </div>
+      <div class="workflow-tip">
+        <div><strong>工具内部 LangGraph 工作流示例</strong><span>试试：用 LangGraph 工作流分析 exp-003 的风险。展开 Trace 可看到 validate_input → collect_metrics → evaluate_risk → build_report 节点。</span></div>
+        <button class="ghost-btn" data-prompt="用 LangGraph 工作流分析 exp-003 的风险">一键试跑</button>
       </div>
       <div class="demo-grid">
         <div class="card chat-card">
@@ -95,9 +99,10 @@
           <div class="divider"></div>
           <div class="mini-note">
             <strong>追踪层级</strong>
-            <pre>agent.invoke
+            <pre>simulation-lab-agent
  ├─ chain.model → generation
  ├─ chain.tools → tool.*
+ │  └─ 工作流节点（若调用 run_workflow_analysis）
  └─ chain.model → generation</pre>
           </div>
         </aside>
@@ -140,6 +145,16 @@
       <div class="grid-2" id="tools-grid"></div>
       <div class="section-head"><h2>仿真实验数据</h2><p>实验配置与基线指标写死在 <code>app/tools/lab_data.py</code>，仿真结果由确定性扰动推导。</p></div>
       <div class="grid-3" id="experiments-grid"></div>
+      <div class="section-head"><h2>工具内部的 LangGraph 工作流</h2><p><code>run_workflow_analysis</code> 内部运行一个 StateGraph；节点回调透传给 Langfuse，展开 Trace 即可看到完整分支。</p></div>
+      <div class="flow">
+        <div class="flow-box"><strong>validate_input</strong><span>校验实验 ID / 关注点</span></div>
+        <div class="flow-arrow">→</div>
+        <div class="flow-box"><strong>collect_metrics</strong><span>读取静态基线指标</span></div>
+        <div class="flow-arrow">→</div>
+        <div class="flow-box"><strong>evaluate_risk</strong><span>按阈值识别风险项</span></div>
+        <div class="flow-arrow">→</div>
+        <div class="flow-box accent"><strong>build_report</strong><span>生成结构化报告</span></div>
+      </div>
       <div class="section-head"><h2>一键试跑</h2></div>
       <div class="prompt-list" id="sample-prompts"></div>
     </section>
@@ -174,7 +189,7 @@
         <div class="flow-arrow">→</div>
         <div class="flow-box"><strong>create_agent</strong><span>LangGraph ReAct 循环</span></div>
         <div class="flow-arrow">→</div>
-        <div class="flow-box"><strong>Tools</strong><span>5 个仿真实验工具</span></div>
+        <div class="flow-box"><strong>Tools</strong><span>5 个仿真工具 + 1 个工作流工具</span></div>
         <div class="flow-arrow">→</div>
         <div class="flow-box accent"><strong>CallbackHandler</strong><span>Langfuse span + SQLite</span></div>
       </div>

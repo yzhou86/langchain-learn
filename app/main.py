@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -147,6 +148,7 @@ def invoke(request: InvokeRequest) -> dict[str, Any]:
     """运行 Agent，返回回答、逐步工具调用和对应的追踪摘要。"""
     trace_id = observability.new_trace(request.message)
     callback = observability.callback(trace_id, request.message)
+    started = time.time() * 1000
     try:
         result = agent.invoke(
             {"messages": [HumanMessage(content=request.message)]},
@@ -158,7 +160,10 @@ def invoke(request: InvokeRequest) -> dict[str, Any]:
         observability.finalize_if_needed(trace_id, answer)
     except Exception as exc:
         observability.store.finalize_trace(
-            trace_id, output={"error": str(exc)}, status="error", duration_ms=0.0
+            trace_id,
+            output={"error": str(exc)},
+            status="error",
+            duration_ms=max(0.0, time.time() * 1000 - started),
         )
         raise HTTPException(status_code=500, detail=f"Agent 执行失败: {exc}") from exc
     finally:

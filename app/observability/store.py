@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -105,7 +106,7 @@ class TraceStore:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as conn:
+        with self._session() as conn:
             conn.executescript(_SCHEMA)
 
     def _connect(self) -> sqlite3.Connection:
@@ -114,8 +115,18 @@ class TraceStore:
         conn.execute("PRAGMA journal_mode=WAL")
         return conn
 
+    @contextmanager
+    def _session(self):
+        """提交事务并确保连接关闭，避免长期运行的服务泄漏文件句柄。"""
+        conn = self._connect()
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
     def create_trace(self, trace_id: str, input_value: Any, model: str, name: str = "simulation-lab-agent") -> None:
-        with self._connect() as conn:
+        with self._session() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO traces (trace_id, name, input, status, model, created_at) VALUES (?,?,?,?,?,?)",
                 (trace_id, name, _dump(input_value), "running", model, time.time() * 1000),
@@ -135,7 +146,7 @@ class TraceStore:
         model: str | None = None,
         started_at: float,
     ) -> None:
-        with self._connect() as conn:
+        with self._session() as conn:
             conn.execute(
                 """INSERT OR REPLACE INTO observations
                    (obs_id, trace_id, parent_obs_id, run_id, type, name, input, metadata, model, started_at)
@@ -165,7 +176,7 @@ class TraceStore:
         tokens_out: int = 0,
         duration_ms: float = 0.0,
     ) -> None:
-        with self._connect() as conn:
+        with self._session() as conn:
             conn.execute(
                 """UPDATE observations SET output=?, level=?, status_message=?, tokens_in=?,
                    tokens_out=?, duration_ms=? WHERE obs_id=?""",
@@ -183,7 +194,7 @@ class TraceStore:
     def finalize_trace(
         self, trace_id: str, *, output: Any, status: str, duration_ms: float, langfuse_url: str | None = None
     ) -> None:
-        with self._connect() as conn:
+        with self._session() as conn:
             row = conn.execute(
                 """SELECT
                      SUM(CASE WHEN type='generation' THEN 1 ELSE 0 END) AS llm_calls,
@@ -212,7 +223,7 @@ class TraceStore:
             )
 
     def add_score(self, trace_id: str, name: str, value: float, comment: str | None = None) -> None:
-        with self._connect() as conn:
+        with self._session() as conn:
             conn.execute(
                 "INSERT INTO scores (trace_id, name, value, comment, created_at) VALUES (?,?,?,?,?)",
                 (trace_id, name, value, comment, time.time() * 1000),
@@ -221,7 +232,7 @@ class TraceStore:
                 conn.execute("UPDATE traces SET feedback_score=? WHERE trace_id=?", (value, trace_id))
 
     def list_traces(self, limit: int = 50, trace_id: str | None = None) -> list[dict[str, Any]]:
-        with self._connect() as conn:
+        with self._session() as conn:
             if trace_id:
                 rows = conn.execute(
                     "SELECT * FROM traces WHERE trace_id LIKE ? ORDER BY created_at DESC LIMIT ?",
@@ -240,7 +251,7 @@ class TraceStore:
             return result
 
     def get_trace(self, trace_id: str) -> dict[str, Any] | None:
-        with self._connect() as conn:
+        with self._session() as conn:
             row = conn.execute("SELECT * FROM traces WHERE trace_id=?", (trace_id,)).fetchone()
             if not row:
                 return None
@@ -264,7 +275,7 @@ class TraceStore:
             return trace
 
     def metrics(self) -> dict[str, Any]:
-        with self._connect() as conn:
+        with self._session() as conn:
             traces = [dict(row) for row in conn.execute("SELECT * FROM traces").fetchall()]
             tools = [
                 dict(row)
@@ -302,7 +313,7 @@ class TraceStore:
 
     def save_eval_result(self, record: dict[str, Any]) -> None:
         """写入或覆盖一条 Agent 评测结果。"""
-        with self._connect() as conn:
+        with self._session() as conn:
             conn.execute(
                 """INSERT OR REPLACE INTO eval_results
                    (id, case_id, prompt, category, description, status, score,
@@ -331,10 +342,10 @@ class TraceStore:
 
     def list_eval_results(self, limit: int = 100) -> list[dict[str, Any]]:
         """按时间倒序返回评测记录（默认只展示每个 case 的最新结果）。"""
-        with self._connect() as conn:
+        with self._session() as conn:
             rows = conn.execute(
                 """SELECT * FROM (
-                     SELECT *, ROW_NUMBER() OVER (PARTITION BY case_id ORDER BY created_at DESC) AS rn
+                     SELECT *, ROW_NUMBER() OVER (PARTITION BY case_id ORDER BY created_at DESC, id DESC) AS rn
                      FROM eval_results
                    ) WHERE rn = 1 ORDER BY case_id ASC LIMIT ?""",
                 (limit,),

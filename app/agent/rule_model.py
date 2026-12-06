@@ -48,8 +48,15 @@ def _detect_ids(text: str) -> list[str]:
         if candidate in _EXPERIMENT_IDS and candidate not in found:
             found.append(candidate)
     for item in EXPERIMENTS:
-        if any(alias in lowered for alias in item["aliases"]) and item["id"] not in found:
-            found.append(item["id"])
+        for alias in item["aliases"]:
+            matched = (
+                bool(re.search(r"\b" + re.escape(alias) + r"\b", lowered))
+                if alias.isascii()
+                else alias in lowered
+            )
+            if matched and item["id"] not in found:
+                found.append(item["id"])
+                break
     return found
 
 
@@ -78,8 +85,16 @@ def _plan_for(text: str) -> _Plan | None:
     wants_config = any(k in lowered for k in ["配置", "参数", "设置", "config"])
     wants_explain = any(k in lowered for k in ["解释", "定义", "含义", "什么是", "explain"])
     wants_list = any(k in lowered for k in ["列表", "列出", "有哪些", "所有", "目录", "list"])
+    wants_workflow = any(k in lowered for k in ["工作流", "workflow", "风险评估", "风险分析", "深度分析"])
 
-    if wants_explain:
+    if wants_workflow:
+        eid = ids[0] if ids else _EXPERIMENT_IDS[0]
+        return _Plan(
+            intent="run_workflow_analysis",
+            thinking=f"用户要求在工作流中分析实验风险，调用 run_workflow_analysis({eid}, focus=risk)。",
+            steps=[_Step("run_workflow_analysis", [{"experiment_id": eid, "focus": "risk"}])],
+        )
+    if wants_explain and not (wants_compare and len(ids) >= 2):
         return _Plan(
             intent="explain_metric",
             thinking=f"用户想理解指标含义，先解析关键词并调用 explain_metric（指标={_infer_metric(text)}）。",
@@ -135,8 +150,8 @@ def _summarize(plan: _Plan | None, tool_messages: list[ToolMessage], text: str) 
     lines.append("")
     lines.append("**执行结果**")
     if not tool_messages:
-        lines.append("当前演示支持：列出实验、查看配置、运行仿真、对比实验、解释指标。")
-        lines.append("试试输入：『运行 exp-001』或『对比港口和无人机，按吞吐』。")
+        lines.append("当前演示支持：列出实验、查看配置、运行仿真、对比实验、解释指标、LangGraph 工作流分析。")
+        lines.append("试试输入：『运行 exp-001』或『用工作流分析 exp-002 的风险』。")
     for message in tool_messages:
         try:
             payload = json.loads(message.content)
@@ -170,6 +185,12 @@ def _summarize(plan: _Plan | None, tool_messages: list[ToolMessage], text: str) 
                 f"{payload.get('definition')}"
             )
             lines.append(f"  - 公式：{payload.get('formula')}")
+        elif message.name == "run_workflow_analysis":
+            label = "效率评估" if payload.get("focus") == "efficiency" else "风险等级"
+            lines.append(f"- {payload.get('experiment_id')} 工作流分析：{label} {payload.get('risk_level')}")
+            lines.append(f"  - 异常项：{'、'.join(payload.get('flags', [])) or '无'}")
+            lines.append("  - 指标：" + "、".join(f"{k}={_round(v)}" for k, v in payload.get("metrics", {}).items()))
+            lines.append(f"  - {payload.get('conclusion', '')}（节点可在可观测性页展开查看）")
         else:
             lines.append(f"- {message.name}：{json.dumps(payload, ensure_ascii=False)[:400]}")
     lines.append("")
@@ -192,7 +213,7 @@ class RuleBasedSimulationModel(BaseChatModel):
 
     @property
     def _llm_type(self) -> str:
-        return "rule-based-simulation"
+        return "rule-based-simulator"
 
     def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> "RuleBasedSimulationModel":
         """模拟 ChatOpenAI.bind_tools，返回携带工具信息的新实例。"""
@@ -205,14 +226,13 @@ class RuleBasedSimulationModel(BaseChatModel):
                 return str(message.content)
         return ""
 
-    @staticmethod
-    def _token_usage(messages: Sequence[BaseMessage], content: str) -> dict[str, int]:
-        input_tokens = max(1, sum(len(str(m.content)) // 4 + 1 for m in messages))
-        output_tokens = max(1, len(content) // 4 + 1)
+    def _token_usage(self, messages: Sequence[BaseMessage], content: str) -> dict[str, int]:
+        input_tokens = min(max(1, sum(len(str(m.content)) // 4 + 1 for m in messages)), self.max_tokens_hint)
+        output_tokens = min(max(1, len(content) // 4 + 1), self.max_tokens_hint)
         return {
-            "input_tokens": min(input_tokens, 32_000),
-            "output_tokens": min(output_tokens, 8_000),
-            "total_tokens": min(input_tokens, 32_000) + min(output_tokens, 8_000),
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": input_tokens + output_tokens,
         }
 
     def _generate(
@@ -228,13 +248,35 @@ class RuleBasedSimulationModel(BaseChatModel):
         tool_calls: list[dict[str, Any]] = []
 
         if plan:
-            done_names = [m.name for m in tool_messages]
+            call_args_by_id: dict[str, dict[str, Any]] = {}
+            for message in messages:
+                if isinstance(message, AIMessage):
+                    for call in getattr(message, "tool_calls", None) or []:
+                        call_args_by_id[call.get("id", "")] = call.get("args", {})
+            remaining = [
+                (m.name, call_args_by_id.get(getattr(m, "tool_call_id", ""), {}))
+                for m in tool_messages
+            ]
             step_index = 0
             for step in plan.steps:
-                if done_names.count(step.tool_name) >= len(step.args_list):
-                    step_index += 1
-                else:
+                matched = True
+                for expected in step.args_list:
+                    index = next(
+                        (
+                            i
+                            for i, (name, args) in enumerate(remaining)
+                            if name == step.tool_name
+                            and all(args.get(key) == value for key, value in expected.items())
+                        ),
+                        None,
+                    )
+                    if index is None:
+                        matched = False
+                        break
+                    remaining.pop(index)
+                if not matched:
                     break
+                step_index += 1
             if step_index < len(plan.steps):
                 step = plan.steps[step_index]
                 tool_calls = [

@@ -184,7 +184,10 @@ class AgentEvaluator:
                 }
             )
             self.observability.store.finalize_trace(
-                trace_id, output={"error": str(exc)}, status="error", duration_ms=0.0
+                trace_id,
+                output={"error": str(exc)},
+                status="error",
+                duration_ms=max(0.0, time.time() * 1000 - started),
             )
         self.observability.store.save_eval_result(record)
         return record

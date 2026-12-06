@@ -7,6 +7,7 @@ const SAMPLE_PROMPTS = [
   "运行 exp-002 仿真，对比基线效果",
   "先运行港口和无人机实验，再按吞吐量对比",
   "解释一下 P95 尾延迟指标的含义",
+  "用 LangGraph 工作流分析 exp-003 的风险",
 ];
 
 function escapeHtml(value) {
@@ -76,7 +77,7 @@ async function loadConfig() {
 }
 
 function renderQuickPrompts() {
-  $("#quick-prompts").innerHTML = SAMPLE_PROMPTS.slice(0, 4).map((p) => `<button class="chip" data-prompt="${escapeHtml(p)}">${escapeHtml(p)}</button>`).join("");
+  $("#quick-prompts").innerHTML = SAMPLE_PROMPTS.slice(0, 5).map((p) => `<button class="chip" data-prompt="${escapeHtml(p)}">${escapeHtml(p)}</button>`).join("");
   $("#sample-prompts").innerHTML = SAMPLE_PROMPTS.map((p) => `<div class="prompt-item" data-prompt="${escapeHtml(p)}"><span>${escapeHtml(p)}</span><span>点击试跑 →</span></div>`).join("");
   document.querySelectorAll("[data-prompt]").forEach((el) => el.addEventListener("click", () => {
     if (location.pathname !== "/") navigate("/");

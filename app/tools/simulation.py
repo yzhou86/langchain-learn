@@ -10,11 +10,11 @@ from langchain_core.tools import tool
 from .lab_data import EXPERIMENTS, EXPERIMENT_BY_ID, METRIC_DEFINITIONS
 
 _METRIC_ALIASES = {
+    "p95": "p95_latency_ms",
+    "尾延迟": "p95_latency_ms",
     "成功率": "success_rate",
     "时延": "avg_latency_ms",
     "延迟": "avg_latency_ms",
-    "尾延迟": "p95_latency_ms",
-    "p95": "p95_latency_ms",
     "吞吐": "throughput_per_h",
     "能耗": "energy_kwh",
 }
@@ -115,6 +115,7 @@ def run_simulation(
         return {"error": f"未找到实验 {experiment_id}", "available_ids": list(EXPERIMENT_BY_ID)}
     iterations = max(1, min(int(iterations), 100_000))
     noise_level = max(0.0, min(float(noise_level), 0.5))
+    strategy = "optimized" if str(strategy).lower() not in ("baseline", "optimized") else str(strategy).lower()
     metrics = _metrics_for(experiment, strategy, iterations, noise_level)
     baseline = experiment["baseline"]
     improvement = {
@@ -195,4 +196,4 @@ def explain_metric(metric: str) -> dict:
     return {"metric": key, **definition}
 
 
-ALL_TOOLS = [list_experiments, get_experiment_config, run_simulation, compare_experiments, explain_metric]
+SIMULATION_TOOLS = [list_experiments, get_experiment_config, run_simulation, compare_experiments, explain_metric]

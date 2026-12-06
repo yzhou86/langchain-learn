@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 import uuid
 from dataclasses import dataclass
@@ -11,6 +12,8 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import BaseMessage
 
 from .store import TraceStore
+
+logger = logging.getLogger(__name__)
 
 
 def _jsonable(value: Any, depth: int = 0) -> Any:
@@ -95,6 +98,7 @@ class LangfuseTraceCallback(BaseCallbackHandler):
             return None
         trace_context: dict[str, str] = {"trace_id": self.trace_id}
         if parent_run_id and parent_run_id in self._obs_ids:
+            # Langfuse 5.x 的 TraceContext 键名是 parent_span_id（16 位十六进制）。
             trace_context["parent_span_id"] = self._obs_ids[parent_run_id]
         try:
             return self.client.start_observation(
@@ -105,6 +109,7 @@ class LangfuseTraceCallback(BaseCallbackHandler):
                 metadata=_jsonable(metadata),
             )
         except Exception:
+            logger.warning("Langfuse start_observation failed for %s", name, exc_info=True)
             return None
 
     def _start(
@@ -191,7 +196,7 @@ class LangfuseTraceCallback(BaseCallbackHandler):
                 state.remote.update(**update_kwargs)
                 state.remote.end()
             except Exception:
-                pass
+                logger.warning("Langfuse update/end failed for %s", state.name, exc_info=True)
         if self._root_run_id == run_id:
             self.store.finalize_trace(
                 self.trace_id,

@@ -18,6 +18,7 @@ SYSTEM_PROMPT = """你是「仿真实验助手」，负责帮助用户使用工�
 - run_simulation：运行仿真（返回成功率、时延、吞吐、能耗）
 - compare_experiments：按指标横向对比多个实验
 - explain_metric：解释指标含义
+- run_workflow_analysis：调用工具内部的 LangGraph 工作流做风险/效率分析，节点会被追踪
 
 行为要求：
 1. 需要事实时必须先调用工具，不要凭空编造实验数据。
@@ -46,7 +47,7 @@ def build_agent(settings: Settings):
 
     核心参数:
         model: BaseChatModel，必须支持 bind_tools。
-        tools: BaseTool 序列，这里传入 5 个仿真实验工具。
+        tools: BaseTool 序列，这里传入 5 个仿真工具 + 1 个工作流工具。
         system_prompt: 统一的行为约束，会作为 SystemMessage 注入。
         name: Agent 名称，出现在 LangGraph 追踪元数据中。
     """

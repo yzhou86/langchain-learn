@@ -1,6 +1,6 @@
 # SimLab Agent：LangChain 工具调用 + Langfuse 可观测性 Demo
 
-一个可直接启动的 Web 应用：用自然语言驱动「仿真实验 Agent」完成工具调用，在页面里查看 Langfuse 风格的完整追踪（Agent 推理、LLM 生成、工具 I/O、Token、耗时、用户反馈分数），并用 AgentEvals 对工具调用轨迹做自动化验证。
+一个可直接启动的 Web 应用：用自然语言驱动「仿真实验 Agent」完成工具调用，在页面里查看 Langfuse 风格的完整追踪（Agent 推理、LLM 生成、工具 I/O、Token、耗时、用户反馈分数），并用 AgentEvals 对工具调用轨迹做自动化验证。其中 `run_workflow_analysis` 工具内部运行一个 LangGraph 状态机，节点同样可以被追踪。
 
 **默认零密钥可运行**：内置 `RuleBasedSimulationModel` 是一个真正的 `BaseChatModel`，会输出标准 `tool_calls`，因此不需要 OpenAI Key 也能演示完整的 `Agent → Tool → Agent` 循环。配置了 `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` 后，同一份 span 会同步上报到 Langfuse 远端项目，页面上会出现直达链接。
 
@@ -35,10 +35,10 @@ LANGFUSE_HOST=https://cloud.langfuse.com
 
 | 路由 | 页面 | 作用 |
 | --- | --- | --- |
-| `/` | 实验台 Demo | 输入问题，逐条展示 Agent 推理、tool call、tool result；右侧显示本次 Trace 摘要 |
-| `/observability` | 可观测性 | 指标卡片、工具调用分布、Trace 列表、完整调用链时间线、反馈打分、Langfuse 跳转 |
+| `/` | 实验台 Demo | 输入问题，逐条展示 Agent 推理、tool call、tool result；包含「工具内部 LangGraph 工作流」一键试跑入口 |
+| `/observability` | 可观测性 | 指标卡片、工具调用分布、Trace 列表、完整调用链时间线（含工具内部工作流节点）、反馈打分、Langfuse 跳转 |
 | `/evals` | Agent 验证 | 一键运行 AgentEvals 用例，查看通过率、轨迹对比、关键词与延迟结果 |
-| `/tools` | 工具与数据 | 5 个工具的定义/参数、3 个实验的写死数据、一键试跑示例 |
+| `/tools` | 工具与数据 | 6 个工具的定义/参数、3 个实验的写死数据、工作流节点图与一键试跑示例 |
 | `/docs` | 架构说明 | 数据流、运行方式、核心类速览 |
 
 示例输入与预期工具链：
@@ -50,19 +50,27 @@ LANGFUSE_HOST=https://cloud.langfuse.com
 | `运行 exp-002 仿真，对比基线效果` | `run_simulation(exp-002)` |
 | `先运行港口和无人机实验，再按吞吐量对比` | `run_simulation(exp-001)` ×2 → `compare_experiments(metric=throughput_per_h)` |
 | `解释一下 P95 尾延迟指标的含义` | `explain_metric(p95_latency_ms)` |
+| `用 LangGraph 工作流分析 exp-003 的风险`（Demo 页一键试跑） | `run_workflow_analysis(exp-003, focus=risk)` → 内部 StateGraph |
 
 每一步都会在 `/observability` 中体现为层级 span，例如：
 
 ```text
-agent.invoke                     (agent)
+simulation-lab-agent             (agent)
 ├─ chain.model                   (chain)
 │  └─ RuleBasedSimulationModel   (generation，含 usage_details)
 ├─ chain.tools                   (chain)
-│  └─ run_simulation             (tool，含 input/output)
+│  └─ run_workflow_analysis      (tool，含 input/output)
+│     └─ simulation-analysis-workflow (chain)
+│        ├─ validate_input       (chain，条件分支)
+│        ├─ collect_metrics      (chain)
+│        ├─ evaluate_risk        (chain)
+│        └─ build_report         (chain)
 ├─ chain.model                   (chain)
 │  └─ ...                        (generation)
 └─ ...
 ```
+
+工作流节点之所以出现在 Trace 中，是因为工具函数声明了 `callbacks: Callbacks` 参数：LangChain 会把当前工具的 child callback manager 注入进来，工具再把它传给 `graph.invoke(config={"callbacks": callbacks})`。
 
 ## 3. 项目结构
 
@@ -75,7 +83,8 @@ app/
 │   └── rule_model.py            # RuleBasedSimulationModel（离线 ChatModel）
 ├── tools/
 │   ├── lab_data.py              # 写死的实验配置与指标定义
-│   └── simulation.py            # 5 个 @tool 工具
+│   ├── simulation.py            # 5 个仿真 @tool 工具
+│   └── workflow.py              # 工具内部 LangGraph 状态机 + run_workflow_analysis
 ├── observability/
 │   ├── callback.py              # LangfuseTraceCallback（LangChain 回调 → span）
 │   ├── store.py                 # TraceStore（SQLite 镜像 + metrics + eval 聚合）
@@ -120,7 +129,7 @@ data/traces.db                   # 运行后自动生成
 
 - `bind_tools(tools, **kwargs)`：返回携带工具的新实例，模拟 `ChatOpenAI.bind_tools` 行为，满足 `create_agent` 的要求。
 - `_generate(messages, stop=None, run_manager=None, **kwargs)`：从最后一条 `HumanMessage` 识别意图（列出/配置/运行/对比/解释），生成一次或多次工具调用；收到 `ToolMessage` 后输出带「思考过程 + 执行结果」的最终回答，并附带 `usage_metadata`。
-- `_llm_type`：`rule-based-simulation`，出现在追踪元数据中。
+- `_llm_type`：`rule-based-simulator`，与 `Settings.model_name` 一致，出现在追踪元数据中。
 
 若配置 OpenAI Key，`build_model()` 改用 `ChatOpenAI(model=openai_model, api_key=..., base_url=..., temperature=0)`，其余链路完全不变。
 
@@ -135,8 +144,38 @@ data/traces.db                   # 运行后自动生成
 | `run_simulation` | `experiment_id: str`, `iterations: int = 500`, `noise_level: float = 0.02`, `strategy: "baseline"\|"optimized" = "optimized"` | 成功率、平均/尾时延、吞吐、能耗、与基线差异、结论 |
 | `compare_experiments` | `experiment_ids: list[str]`（≥2）, `metric: str = "success_rate"` | 排名、领先幅度、推荐结论；`metric` 支持英文键名或中文别名 |
 | `explain_metric` | `metric: str` | 指标名称、单位、方向、定义、公式 |
+| `run_workflow_analysis` | `experiment_id: str`, `focus: str = "risk"`, `callbacks: Callbacks = None`（LangChain 自动注入） | 工具内部 LangGraph 工作流返回的风险等级、风险项、指标与结论 |
 
 `iterations` 与 `noise_level` 被 clamp 到合理范围；结果由 `lab_data.py` 的静态基线 + SHA256 确定性扰动推导，因此同一输入每次结果一致，也**不是**真实物理仿真。
+
+### `AnalysisState`（`app/tools/workflow.py`）
+
+LangGraph 节点间流转的 `TypedDict`，字段即工作流状态：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `experiment_id` | `str` | 输入：实验 ID |
+| `focus` | `str` | 输入：关注点，`risk` / `efficiency` |
+| `metrics` | `dict[str, float]` | `collect_metrics` 写入的指标 |
+| `flags` | `list[str]` | `evaluate_risk` 识别的风险项 |
+| `risk_level` | `str` | `low` / `medium` / `high` |
+| `steps` | `list[str]` | 已执行节点名，便于核对条件分支 |
+| `report` | `dict` | `build_report` 生成、最终作为工具返回值 |
+| `errors` | `list[str]` | 校验错误信息；非空时走 `build_report` 的错误分支 |
+
+### `SimulationAnalysisWorkflow`（`app/tools/workflow.py`）
+
+在工具内部编译并运行 `StateGraph` 的类。
+
+| 参数 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `name` | `str` | `simulation-analysis-workflow` | 编译图的 run_name，显示为 Trace 中的 chain span 名称 |
+| `iterations` | `int` | `500` | 静态基线推导的迭代次数（确定性种子） |
+| `risk_thresholds` | `dict[str, float] \| None` | 成功率下限 0.95、P95 上限 350ms、能耗上限 45kWh、吞吐比下限 0.95、能耗比上限 1.0 | 判定阈值；传入的键覆盖默认值，不会丢失未传入的键 |
+
+节点与方法：`validate_input()`（校验并规范化 ID/focus，决定分支）、`collect_metrics()`、`evaluate_risk()`（risk 用成功率/尾延迟/能耗，efficiency 用吞吐比/能耗比）、`build_report()`、`_route_after_validation()`（条件边）、`build()`（编译图并缓存）、`run(experiment_id, focus, callbacks)`（执行并返回 report）。`run()` 的 `callbacks` 参数来自工具的回调注入，会把每个节点写成 Langfuse/本地 observation。
+
+工具函数 `run_workflow_analysis` 的 `callbacks` 参数不会出现在模型可见的 schema 中（LangChain 将其视为过滤参数），但它让工具内部状态机完整继承 Agent 调用的 trace 上下文。
 
 ### `build_agent(settings)`（`app/agent/factory.py`）
 
@@ -145,7 +184,7 @@ data/traces.db                   # 运行后自动生成
 | 参数 | 传入值 | 说明 |
 | --- | --- | --- |
 | `model` | `RuleBasedSimulationModel()` 或 `ChatOpenAI(...)` | 必须实现 `bind_tools`；决定推理与工具选择 |
-| `tools` | `ALL_TOOLS`（5 个 `@tool`） | Agent 可调用的工具集合 |
+| `tools` | `ALL_TOOLS`（6 个 `@tool`） | Agent 可调用的工具集合（含工作流工具） |
 | `system_prompt` | `SYSTEM_PROMPT` | 工具事实约束、中文回答格式，注入为 SystemMessage |
 | `name` | `simulation-lab-agent` | 出现在 LangGraph 事件与 trace 名称中 |
 
@@ -210,7 +249,7 @@ data/traces.db                   # 运行后自动生成
 | `expected_keywords` | `tuple[str, ...]` | 最终回答必须全部包含的词 |
 | `description` | `str` | 展示在 Web 报告里的说明 |
 
-内置 5 条用例覆盖：列实验、提取参数、运行仿真、先运行后对比的多步链路、指标别名映射。
+内置 6 条用例覆盖：列实验、提取参数、运行仿真、先运行后对比的多步链路、指标别名映射、工具内部工作流调用。
 
 ### `AgentEvaluator`（`app/eval/evaluator.py`）
 
@@ -271,7 +310,7 @@ report = AgentEvaluator(agent=build_agent(settings), observability=obs).run_all(
 print(report["summary"])
 ```
 
-**为什么用 agentevals**：它提供 `create_trajectory_match_evaluator()`，可直接比较 LangChain 工具调用轨迹；本项目使用 `strict` 分组匹配 + `superset` 参数匹配（实际调用可多传默认参数），无需 LLM Judge，离线即可稳定运行。5 条内置用例覆盖单工具、参数提取、多步规划与指标解释；当前基线结果为 **5/5 通过**，页面会展示每次运行的真实数据。评测调用本身也走同一套 Langfuse 回调，可在 Trace 列表里用 `[eval]` 前缀找到。
+**为什么用 agentevals**：它提供 `create_trajectory_match_evaluator()`，可直接比较 LangChain 工具调用轨迹；本项目使用 `strict` 分组匹配 + `superset` 参数匹配（实际调用可多传默认参数），无需 LLM Judge，离线即可稳定运行。6 条内置用例覆盖单工具、参数提取、多步规划、指标解释与工具内工作流；当前基线结果为 **6/6 通过**，页面会展示每次运行的真实数据。评测调用本身也走同一套 Langfuse 回调，可在 Trace 列表里用 `[eval]` 前缀找到。
 
 ## 6. 在 Langfuse 里看什么
 
